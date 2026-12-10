@@ -59,15 +59,16 @@ class GitHubClient(private val token: String) {
             throw IllegalStateException()
         }
 
-    private fun err(code: Int, text: String): GitHubException {
+    private fun err(code: Int, text: String, what: String = ""): GitHubException {
         val msg = runCatching { JSONObject(text).optString("message") }.getOrDefault("")
-        return GitHubException("GitHub $code: ${msg.ifBlank { text.take(200) }}", code)
+        val where = if (what.isNotEmpty()) " [$what]" else ""
+        return GitHubException("GitHub $code: ${msg.ifBlank { text.take(200) }}$where", code)
     }
 
     private suspend fun call(method: String, path: String, body: JSONObject? = null): String {
         val (code, text) = raw(method, path, body)
         if (code in 200..299) return text
-        throw err(code, text)
+        throw err(code, text, "$method ${path.substringBefore('?')}")
     }
 
     suspend fun login(): String = JSONObject(call("GET", "/user")).getString("login")
@@ -93,7 +94,7 @@ class GitHubClient(private val token: String) {
     suspend fun head(r: Repo): Head? {
         val (code, text) = raw("GET", "/repos/${r.fullName}/git/ref/heads/${r.branch}")
         if (code == 404 || code == 409) return null
-        if (code !in 200..299) throw err(code, text)
+        if (code !in 200..299) throw err(code, text, "GET ref")
         val commit = JSONObject(text).getJSONObject("object").getString("sha")
         val c = JSONObject(call("GET", "/repos/${r.fullName}/git/commits/$commit"))
         return Head(commit, c.getJSONObject("tree").getString("sha"))
