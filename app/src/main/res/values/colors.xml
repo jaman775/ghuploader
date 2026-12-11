@@ -1,5 +1,8 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="gh_bg">#0D1117</color>
-    <color name="ic_launcher_background">#010409</color>
+    <color name="gh_background">#0D1117</color>
+    <color name="gh_surface">#161B22</color>
+    <color name="gh_elevated">#21262D</color>
+    <color name="gh_border">#30363D</color>
+    <color name="gh_green">#238636</color>
+    <color name="icon_black">#000000</color>
 </resources>

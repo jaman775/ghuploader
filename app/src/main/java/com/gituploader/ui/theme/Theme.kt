@@ -1,45 +1,39 @@
 package com.gituploader.ui.theme
 
+import android.provider.Settings
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 
-object Gh {
-    val Bg = Color(0xFF0D1117)
-    val Surface = Color(0xFF161B22)
-    val Elevated = Color(0xFF21262D)
-    val Border = Color(0xFF30363D)
-    val Text = Color(0xFFF0F6FC)
-    val TextSecondary = Color(0xFF8B949E)
-    val Muted = Color(0xFF6E7681)
-    val Green = Color(0xFF238636)
-    val GreenHover = Color(0xFF2EA043)
-    val Blue = Color(0xFF58A6FF)
-    val Red = Color(0xFFF85149)
-    val Yellow = Color(0xFFD29922)
-}
+private val GitColorScheme = darkColorScheme(
+    primary = GitColors.Green, onPrimary = GitColors.TextPrimary,
+    primaryContainer = GitColors.GreenHover, onPrimaryContainer = GitColors.TextPrimary,
+    secondary = GitColors.Blue, onSecondary = GitColors.Background,
+    background = GitColors.Background, onBackground = GitColors.TextPrimary,
+    surface = GitColors.Surface, onSurface = GitColors.TextPrimary,
+    surfaceVariant = GitColors.Elevated, onSurfaceVariant = GitColors.TextSecondary,
+    surfaceContainer = GitColors.Surface, surfaceContainerHigh = GitColors.Elevated,
+    outline = GitColors.Border, outlineVariant = GitColors.Border,
+    error = GitColors.Red, onError = GitColors.TextPrimary,
+)
 
+/** Git Uploader is dark-first by design: the GitHub dark palette is used regardless of system theme. */
 @Composable
 fun GitUploaderTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Gh.Green,
-            onPrimary = Color.White,
-            secondary = Gh.Blue,
-            background = Gh.Bg,
-            onBackground = Gh.Text,
-            surface = Gh.Surface,
-            onSurface = Gh.Text,
-            surfaceVariant = Gh.Elevated,
-            onSurfaceVariant = Gh.TextSecondary,
-            surfaceContainer = Gh.Surface,
-            surfaceContainerHigh = Gh.Elevated,
-            surfaceContainerHighest = Gh.Elevated,
-            outline = Gh.Border,
-            outlineVariant = Gh.Border,
-            error = Gh.Red
-        ),
-        content = content
-    )
+    CompositionLocalProvider(LocalSpacing provides GitSpacing()) {
+        MaterialTheme(colorScheme = GitColorScheme, typography = GitTypography, shapes = GitShapes, content = content)
+    }
+}
+
+val spacing: GitSpacing @Composable get() = LocalSpacing.current
+
+/** Respects the system "Remove animations" / animator scale = 0 setting. */
+@Composable
+fun rememberReduceMotion(): Boolean {
+    val ctx = LocalContext.current
+    return remember {
+        Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
 }

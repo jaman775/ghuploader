@@ -1,230 +1,161 @@
 package com.gituploader.ui
 
-import android.graphics.BitmapFactory
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.gituploader.Graph
-import com.gituploader.data.Status
-import com.gituploader.model.Banner
-import com.gituploader.model.GhUser
-import com.gituploader.model.Repo
-import com.gituploader.network.ApiException
-import com.gituploader.repository.SessionRepository
-import com.gituploader.utils.userMessage
-import kotlinx.coroutines.CancellationException
+import com.gituploader.data.*
+import com.gituploader.ui.components.CommitMode
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URL
 
-data class RepoListState(
-    val items: List<Repo> = emptyList(),
-    val loading: Boolean = false,
-    val refreshing: Boolean = false,
-    val loadingMore: Boolean = false,
-    val hasMore: Boolean = false,
-    val error: String? = null
-)
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = TokenStore(app)
+    val api = GitHubApi { store.token }
 
-data class AuthState(val loading: Boolean = false, val error: String? = null)
-data class CreateState(val loading: Boolean = false, val error: String? = null)
+    var signedIn by mutableStateOf(store.token != null); private set
+    var user by mutableStateOf<User?>(null); private set
+    var loginLoading by mutableStateOf(false); private set
+    var loginError by mutableStateOf<String?>(null); private set
+    var repos by mutableStateOf(Load<List<Repo>>()); private set
+    var refreshing by mutableStateOf(false); private set
+    var refreshTick by mutableIntStateOf(0); private set
+    val rows = mutableStateMapOf<String, Load<List<FeedItem>>>()
 
-/** Session + repository list. The single source of truth for navigation between the three screens. */
-class AppViewModel : ViewModel() {
-
-    sealed interface Screen {
-        data object Login : Screen
-        data object Repos : Screen
-        data class Detail(val repo: Repo) : Screen
-    }
-
-    private val store = Graph.store
-    private val api = Graph.api
-    private val log = Graph.log
-
-    private val _screen = MutableStateFlow<Screen>(if (store.token != null) Screen.Repos else Screen.Login)
-    val screen: StateFlow<Screen> = _screen.asStateFlow()
-
-    private val _user = MutableStateFlow(store.cachedUser())
-    val user: StateFlow<GhUser?> = _user.asStateFlow()
-
-    private val _avatar = MutableStateFlow<ImageBitmap?>(null)
-    val avatar: StateFlow<ImageBitmap?> = _avatar.asStateFlow()
-
-    private val _auth = MutableStateFlow(AuthState())
-    val auth: StateFlow<AuthState> = _auth.asStateFlow()
-
-    private val _repos = MutableStateFlow(RepoListState())
-    val repos: StateFlow<RepoListState> = _repos.asStateFlow()
-
-    private val _create = MutableStateFlow(CreateState())
-    val create: StateFlow<CreateState> = _create.asStateFlow()
-
-    private var page = 1
-    private var loadJob: Job? = null
-
-    init {
-        if (store.token != null) {
-            refresh(initial = true)
-            loadAvatar()
-            // Re-validate the stored token quietly so scopes are known and an expired token is caught early.
-            viewModelScope.launch {
-                try {
-                    val fresh = api.getUser(store.token ?: return@launch)
-                    _user.value = fresh
-                } catch (e: ApiException) {
-                    if (e.kind == ApiException.Kind.AUTH) signOut("Your session expired. Please sign in again.")
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ auth
+    init { if (signedIn) refresh() }
 
     fun signIn(token: String) {
-        if (_auth.value.loading) return
-        _auth.value = AuthState(loading = true)
+        val t = token.trim()
+        if (t.isEmpty()) { loginError = "Paste your GitHub token first."; return }
         viewModelScope.launch {
+            loginLoading = true; loginError = null
             try {
-                val u = SessionRepository.signIn(token)
-                _user.value = u
-                _auth.value = AuthState()
-                _repos.value = RepoListState()
-                _screen.value = Screen.Repos
-                loadAvatar()
-                refresh(initial = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _auth.value = AuthState(error = e.userMessage())
-            }
+                user = api.validate(t); store.token = t; signedIn = true; loadRepos()
+            } catch (e: Exception) { loginError = e.message ?: "Sign in failed." }
+            loginLoading = false
         }
     }
 
-    fun signOut(message: String? = null) {
-        loadJob?.cancel()
-        SessionRepository.signOut()
-        _user.value = null
-        _avatar.value = null
-        _repos.value = RepoListState()
-        _auth.value = AuthState()
-        _screen.value = Screen.Login
-        if (message != null) Graph.banner(message, Banner.Kind.INFO)
+    fun signOut() {
+        store.clear(); signedIn = false; user = null; repos = Load(); rows.clear(); upload = UploadState(); items = emptyList()
     }
 
-    private fun loadAvatar() {
-        val url = _user.value?.avatarUrl ?: return
+    fun refresh() {
+        viewModelScope.launch {
+            refreshing = true
+            try { user = api.me() } catch (e: Exception) { if ((e as? GitHubException)?.code == 401) signOut() }
+            loadRepos()
+            rows.clear(); refreshTick++
+            refreshing = false
+        }
+    }
+
+    private suspend fun loadRepos() {
+        repos = Load(loading = true, data = repos.data)
+        repos = try { Load(data = api.repos()) } catch (e: Exception) { Load(error = e.message ?: "Could not load repositories.") }
+    }
+
+    fun loadRows(key: String, force: Boolean = false, block: suspend () -> List<FeedItem>) {
+        if (!force && rows[key]?.data != null) return
+        rows[key] = Load(loading = true, data = rows[key]?.data)
+        viewModelScope.launch {
+            rows[key] = try { Load(data = block()) } catch (e: Exception) { Load(error = e.message ?: "Something went wrong.") }
+        }
+    }
+
+    fun loadTab(repo: Repo, tab: String, force: Boolean = false) =
+        loadRows("${repo.fullName}/$tab", force) {
+            val (o, r) = repo.owner to repo.name
+            when (tab) {
+                "Branches" -> api.branches(o, r); "Commits" -> api.commits(o, r); "Issues" -> api.issues(o, r)
+                "Pull requests" -> api.pulls(o, r); "Actions" -> api.runs(o, r); else -> api.releases(o, r)
+            }
+        }
+
+    fun loadEvents(force: Boolean = false) { user?.let { u -> loadRows("events", force) { api.events(u.login) } } }
+    fun loadOrgs() = loadRows("orgs") { api.orgs() }
+    fun loadNotifications() = loadRows("notifications") { api.notifications() }
+
+    // ---- upload ----
+    var items by mutableStateOf<List<UploadItem>>(emptyList()); private set
+    var sourceLabel by mutableStateOf(""); private set
+    var upload by mutableStateOf(UploadState()); private set
+
+    private fun pick(label: String, build: () -> List<UploadItem>) {
         viewModelScope.launch {
             try {
-                val bmp = withContext(Dispatchers.IO) {
-                    val u = URL(url + (if ('?' in url) "&" else "?") + "s=96")
-                    require(u.protocol == "https" && u.host.endsWith("githubusercontent.com"))
-                    u.openStream().use { BitmapFactory.decodeStream(it) }
+                val list = withContext(Dispatchers.IO) { build() }
+                items = list; sourceLabel = label; upload = if (list.isEmpty()) UploadState(error = "Nothing to upload in that selection.") else UploadState()
+            } catch (e: Exception) { upload = UploadState(error = e.message ?: "Could not read the selection.") }
+        }
+    }
+    private val ctx get() = getApplication<Application>()
+    fun pickFiles(uris: List<Uri>) = pick("${uris.size} file(s)") { UploadSources.files(ctx, uris) }
+    fun pickFolder(uri: Uri) = pick("Folder") { UploadSources.tree(ctx, uri) }
+    fun pickZip(uri: Uri) = pick("ZIP archive") { UploadSources.zip(ctx, uri) }
+
+    fun startUpload(repo: Repo, mode: CommitMode, branchName: String, message: String, destDir: String) {
+        if (upload.running || items.isEmpty()) return
+        viewModelScope.launch {
+            upload = UploadState(running = true)
+            try {
+                val (o, r) = repo.owner to repo.name
+                val base = repo.defaultBranch
+                var target = base
+                if (mode != CommitMode.Direct) {
+                    target = branchName.trim().ifBlank { "git-uploader-${System.currentTimeMillis() / 1000}" }
+                    api.createBranch(o, r, target, api.branchSha(o, r, base))
                 }
-                _avatar.value = bmp?.asImageBitmap()
-            } catch (_: Exception) {
-                // Initial letter fallback is shown instead.
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ navigation
-
-    fun openRepo(repo: Repo) {
-        _screen.value = Screen.Detail(repo)
-    }
-
-    fun back() {
-        if (_screen.value is Screen.Detail) _screen.value = Screen.Repos
-    }
-
-    // ------------------------------------------------------------------ repository list
-
-    fun refresh(initial: Boolean = false) {
-        if (loadJob?.isActive == true) return // one request at a time
-        loadJob = viewModelScope.launch {
-            _repos.update {
-                it.copy(loading = it.items.isEmpty(), refreshing = !initial || it.items.isNotEmpty(), error = null)
-            }
-            try {
-                val p = api.listRepos(1)
-                page = 1
-                _repos.value = RepoListState(items = p.items, hasMore = p.hasNext)
-                log.add(Status.SUCCESS, "Repositories", "Loaded ${p.items.size} repositories")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleListError(e)
-            }
-        }
-    }
-
-    fun loadMore() {
-        val s = _repos.value
-        if (!s.hasMore || loadJob?.isActive == true) return
-        loadJob = viewModelScope.launch {
-            _repos.update { it.copy(loadingMore = true) }
-            try {
-                val p = api.listRepos(page + 1)
-                page += 1
-                _repos.update { cur ->
-                    val known = cur.items.map { it.id }.toHashSet()
-                    cur.copy(items = cur.items + p.items.filter { it.id !in known }, hasMore = p.hasNext, loadingMore = false)
+                val dir = destDir.trim().trim('/')
+                val failed = mutableListOf<String>()
+                var ok = 0
+                items.forEachIndexed { i, item ->
+                    upload = upload.copy(current = item.path, progress = i / items.size.toFloat())
+                    try {
+                        if (item.size > UploadSources.MAX_BYTES) error("Larger than 50 MB")
+                        val bytes = withContext(Dispatchers.IO) { item.read() }
+                        api.putFile(o, r, target, if (dir.isEmpty()) item.path else "$dir/${item.path}", bytes, message)
+                        ok++
+                    } catch (e: Exception) { failed += "${item.path}: ${e.message}" }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleListError(e)
-            }
+                val pr = if (mode == CommitMode.PullRequest && ok > 0) api.createPullRequest(o, r, message, target, base) else null
+                upload = UploadState(done = ok > 0, progress = 1f, uploaded = ok, failed = failed, resultUrl = pr,
+                    error = if (ok == 0) "No files were uploaded." else null)
+                if (ok > 0) rows.keys.filter { it.startsWith(repo.fullName) }.forEach { rows.remove(it) }
+            } catch (e: Exception) { upload = UploadState(error = e.message ?: "Upload failed.") }
         }
     }
+    fun resetUpload() { upload = UploadState(); items = emptyList(); sourceLabel = "" }
 
-    private fun handleListError(e: Exception) {
-        val msg = e.userMessage()
-        log.add(Status.ERROR, "Repositories", msg)
-        if (e is ApiException && e.kind == ApiException.Kind.AUTH) {
-            signOut("Your session expired. Please sign in again.")
-            return
-        }
-        val hadItems = _repos.value.items.isNotEmpty()
-        _repos.update {
-            it.copy(loading = false, refreshing = false, loadingMore = false, error = if (hadItems) null else msg)
-        }
-        if (hadItems) Graph.banner(msg, Banner.Kind.ERROR)
-    }
+    // ---- create issue / pull request / release ----
+    var create by mutableStateOf(CreateState()); private set
+    fun resetCreate() { create = CreateState() }
 
-    // ------------------------------------------------------------------ create repository
-
-    fun createRepo(name: String, description: String, isPrivate: Boolean, onSuccess: () -> Unit) {
-        if (_create.value.loading) return
-        _create.value = CreateState(loading = true)
+    private fun submit(repo: Repo, tab: String, block: suspend () -> String) {
+        if (create.running) return
         viewModelScope.launch {
-            try {
-                api.createRepo(name.trim(), description.trim(), isPrivate)
-                log.add(Status.SUCCESS, "Repository", "Created ${name.trim()}")
-                _create.value = CreateState()
-                onSuccess()
-                Graph.banner("Repository '${name.trim()}' created")
-                loadJob?.cancel()
-                refresh()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log.add(Status.ERROR, "Repository", e.userMessage())
-                _create.value = CreateState(error = e.userMessage())
-            }
+            create = CreateState(running = true)
+            create = try {
+                val url = block()
+                loadTab(repo, tab, force = true)
+                CreateState(doneUrl = url)
+            } catch (e: Exception) { CreateState(error = e.message ?: "Could not create it.") }
         }
     }
 
-    fun resetCreate() {
-        _create.value = CreateState()
-    }
+    fun createIssue(repo: Repo, title: String, body: String) =
+        submit(repo, "Issues") { api.createIssue(repo.owner, repo.name, title.trim(), body) }
+
+    fun createPullRequest(repo: Repo, title: String, body: String, head: String, base: String, draft: Boolean) =
+        submit(repo, "Pull requests") { api.createPullRequest(repo.owner, repo.name, title.trim(), head, base, body, draft) }
+
+    fun createRelease(repo: Repo, tag: String, name: String, body: String, target: String,
+                      prerelease: Boolean, draft: Boolean, generateNotes: Boolean) =
+        submit(repo, "Releases") {
+            api.createRelease(repo.owner, repo.name, tag.trim(), name.trim(), body, target.trim(), prerelease, draft, generateNotes)
+        }
 }
+
+data class CreateState(val running: Boolean = false, val error: String? = null, val doneUrl: String? = null)
