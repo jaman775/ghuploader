@@ -1,0 +1,71 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.example.ghuploader'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.example.ghuploader'
+        minSdk 26
+        targetSdk 34
+        versionCode 3
+        versionName '2.1'
+    }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('ANDROID_KEYSTORE_PATH')
+            def ksPassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            def alias = System.getenv('ANDROID_KEY_ALIAS')
+            def keyPassword = System.getenv('ANDROID_KEY_PASSWORD')
+            if (ks && ksPassword && alias && keyPassword) {
+                storeFile file(ks)
+                storePassword ksPassword
+                keyAlias alias
+                keyPassword keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv('ANDROID_KEYSTORE_PATH')) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                '/META-INF/*.kotlin_module',
+                '/META-INF/**/*.kotlin_module',
+                '/META-INF/*.version',
+                '/kotlin/**',
+                '/DebugProbesKt.bin',
+                '/kotlin-tooling-metadata.json'
+            ]
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}
