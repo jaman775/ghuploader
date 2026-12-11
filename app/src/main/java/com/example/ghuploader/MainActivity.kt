@@ -1,5 +1,9 @@
 package com.example.ghuploader
 
+import android.animation.ArgbEvaluator
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
@@ -23,11 +27,15 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.widget.CheckBox
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -40,7 +48,6 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
 
@@ -59,13 +66,14 @@ class MainActivity : Activity() {
     private val cDanger = Color.parseColor("#F85149")
     private val cDangerBorder = Color.parseColor("#7A2D2B")
     private val cDangerSolid = Color.parseColor("#DA3633")
+    private val cDangerSoft = Color.parseColor("#3B1219")
     private val cOkText = Color.parseColor("#3FB950")
     private val cWarnText = Color.parseColor("#D29922")
 
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
-    private enum class Kind { PRIMARY, SECONDARY, DANGER, DANGER_SOLID, LINK }
+    private enum class Kind { PRIMARY, SECONDARY, DANGER, DANGER_SOLID }
     private enum class Screen { LOGIN, LIST, DETAIL }
     private enum class Level { OK, ERR, WARN }
 
@@ -81,6 +89,10 @@ class MainActivity : Activity() {
     private var replaceMode = false
     private var busy = false
     private var screen = Screen.LOGIN
+    private var flashSeq = 0
+    private var segFill = cBtn
+    private var logOpen = false
+    private var spinAnim: ObjectAnimator? = null
     private val logs = mutableListOf<Pair<String, Int>>()
     private val actionViews = mutableListOf<View>()
 
@@ -95,21 +107,29 @@ class MainActivity : Activity() {
     private lateinit var flashText: TextView
     private lateinit var loginScreen: View
     private lateinit var listScreen: View
-    private lateinit var detailScreen: View
+    private lateinit var detailScreen: ScrollView
+    private lateinit var loginLogo: ImageView
     private lateinit var tokenInput: EditText
     private lateinit var searchInput: EditText
     private lateinit var countText: TextView
+    private lateinit var refreshIcon: IconView
     private lateinit var listBox: LinearLayout
     private lateinit var dName: TextView
     private lateinit var dPills: LinearLayout
     private lateinit var zoneCount: TextView
     private lateinit var zoneLabel: TextView
     private lateinit var zoneSub: TextView
-    private lateinit var dotAdd: View
-    private lateinit var dotReplace: View
+    private lateinit var segIndicator: View
+    private lateinit var segAdd: TextView
+    private lateinit var segRep: TextView
+    private lateinit var modeDesc: TextView
     private lateinit var messageInput: EditText
+    private lateinit var statusRow: LinearLayout
+    private lateinit var spin: IconView
     private lateinit var statusText: TextView
     private lateinit var logPanel: View
+    private lateinit var logBody: LinearLayout
+    private lateinit var logChevron: IconView
     private lateinit var logText: TextView
 
     // ---------- ডিজাইন সহায়ক ----------
@@ -152,6 +172,35 @@ class MainActivity : Activity() {
         background = shape(Color.TRANSPARENT, 20, cBorder, 1)
     }
 
+    private fun EditText.onChange(f: () -> Unit) {
+        addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { f() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+    }
+
+    // ---------- অ্যানিমেশন সহায়ক ----------
+    private fun enter(v: View, delay: Long = 0, dy: Int = 12) {
+        v.alpha = 0f
+        v.translationY = dp(dy).toFloat()
+        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(280)
+            .setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun pressable(v: View) {
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+            }
+            false
+        }
+    }
+
+    // ---------- ফিল্ড / বোতাম / প্যানেল ----------
     private fun field(hint: String, pwd: Boolean = false, mono: Boolean = false) = EditText(this).apply {
         this.hint = hint
         textSize = 14.5f
@@ -168,12 +217,30 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun EditText.onChange(f: () -> Unit) {
-        addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) { f() }
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        })
+    /** আইকনসহ সার্চ বক্স: (বক্স, ইনপুট) */
+    private fun searchField(hint: String): Pair<LinearLayout, EditText> {
+        val et = EditText(this).apply {
+            this.hint = hint
+            textSize = 14.5f
+            setTextColor(cFg)
+            setHintTextColor(Color.parseColor("#6E7681"))
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine()
+            background = null
+            setPadding(dp(10), dp(10), dp(12), dp(10))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = shape(cCanvas, 6, cBorder, 1)
+            setPadding(dp(12), 0, 0, 0)
+        }
+        box.addView(IconView(this, IconView.Type.SEARCH, cMuted, 18))
+        box.addView(et, LinearLayout.LayoutParams(0, WRAP, 1f))
+        et.setOnFocusChangeListener { _, f ->
+            box.background = if (f) shape(cCanvas, 6, cBlue, 2) else shape(cCanvas, 6, cBorder, 1)
+        }
+        return box to et
     }
 
     private fun button(
@@ -184,19 +251,17 @@ class MainActivity : Activity() {
             Kind.PRIMARY, Kind.DANGER_SOLID -> Color.WHITE
             Kind.SECONDARY -> cFg
             Kind.DANGER -> cDanger
-            Kind.LINK -> cBlue
         }
         val bg = when (kind) {
             Kind.PRIMARY -> shape(cGreen, 6, cGreenBorder, 1)
             Kind.SECONDARY -> shape(cBtn, 6, cBtnBorder, 1)
             Kind.DANGER -> shape(cCanvas, 6, cDangerBorder, 1)
             Kind.DANGER_SOLID -> shape(cDangerSolid, 6, cDangerSolid, 1)
-            Kind.LINK -> shape(Color.TRANSPARENT, 6)
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            minimumHeight = dp(44)
+            minimumHeight = dp(46)
             setPadding(dp(14), dp(9), dp(14), dp(9))
             background = ripple(bg)
             isClickable = true
@@ -206,18 +271,24 @@ class MainActivity : Activity() {
             }
             addView(text(label, 14.5f, fg, true))
             setOnClickListener { onClick() }
+            pressable(this)
             if (track) actionViews.add(this)
         }
     }
 
-    /** GitHub-এর Box: হেডার স্ট্রিপ + বডি। (বক্স, বডি) ফেরত দেয়। */
-    private fun panel(title: String, titleColor: Int = cFg, border: Int = cBorder): Pair<LinearLayout, LinearLayout> {
+    /** GitHub-এর Box: আইকনসহ হেডার স্ট্রিপ + বডি। (বক্স, বডি) ফেরত দেয়; হেডার = বক্সের প্রথম চাইল্ড। */
+    private fun panel(
+        title: String, icon: IconView.Type? = null,
+        titleColor: Int = cFg, border: Int = cBorder, trailing: View? = null
+    ): Pair<LinearLayout, LinearLayout> {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(1), dp(1), dp(1), dp(1))
             background = shape(cCanvas, 6, border, 1)
         }
-        val head = text(title, 14f, titleColor, true).apply {
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
                 setColor(cSubtle)
@@ -225,6 +296,11 @@ class MainActivity : Activity() {
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
         }
+        if (icon != null) {
+            head.addView(IconView(this, icon, titleColor, 18), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(10) })
+        }
+        head.addView(text(title, 14.5f, titleColor, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (trailing != null) head.addView(trailing, LinearLayout.LayoutParams(WRAP, WRAP))
         box.addView(head, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(divider(border), LinearLayout.LayoutParams(MATCH, dp(1)))
         val body = LinearLayout(this).apply {
@@ -270,12 +346,8 @@ class MainActivity : Activity() {
         root.addView(holder, LinearLayout.LayoutParams(MATCH, 0, 1f))
         setContentView(root)
 
-        renderMode()
-        history.addAll(prefs.getString("upload_history_text", "").orEmpty()
-            .split("\\n").filter { it.isNotBlank() }.take(30))
-        val saved = prefs.getString("token_enc", null)?.let {
-            runCatching { TokenVault.decrypt(it) }.getOrNull()
-        } ?: prefs.getString("token", null)
+        setMode(false, animate = false)
+        val saved = prefs.getString("token", null)
         if (saved != null) {
             show(Screen.LIST)
             runTask { connect(saved) }
@@ -284,6 +356,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        spinAnim?.cancel()
         pool.shutdownNow()
     }
 
@@ -323,6 +396,7 @@ class MainActivity : Activity() {
             isClickable = true
             setOnClickListener { showAccountDialog() }
         }
+        pressable(avatar)
         bar.addView(avatar, LinearLayout.LayoutParams(dp(34), dp(34)))
         return bar
     }
@@ -341,7 +415,7 @@ class MainActivity : Activity() {
         val close = IconView(this, IconView.Type.CLOSE, cMuted, 16).apply {
             setPadding(dp(6), dp(2), dp(6), dp(2))
             isClickable = true
-            setOnClickListener { box.visibility = View.GONE }
+            setOnClickListener { hideFlash() }
         }
         box.addView(close, LinearLayout.LayoutParams(WRAP, WRAP))
         return box
@@ -353,10 +427,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(20), dp(36), dp(20), dp(28))
         }
-        col.addView(ImageView(this).apply { setImageResource(R.drawable.ic_mark) },
-            LinearLayout.LayoutParams(dp(76), dp(76)))
+        loginLogo = ImageView(this).apply { setImageResource(R.drawable.ic_mark) }
+        col.addView(loginLogo, LinearLayout.LayoutParams(dp(76), dp(76)))
         col.addView(text("GitHub Uploader", 24f, cFg, true).apply { gravity = Gravity.CENTER }, lp(16, 4))
-        col.addView(note("পুরো প্রজেক্ট এক ক্লিকে আপলোড, রিপ্লেস বা ডিলিট").apply { gravity = Gravity.CENTER }, lp(0, 24))
+        col.addView(note("পুরো প্রজেক্ট এক ক্লিকে GitHub-এ আপলোড করুন").apply { gravity = Gravity.CENTER }, lp(0, 24))
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -366,14 +440,14 @@ class MainActivity : Activity() {
         box.addView(text("Personal access token", 14f, cFg, true), lp(0, 8))
         tokenInput = field("ghp_…", pwd = true, mono = true)
         box.addView(tokenInput, lp(0, 8))
-        box.addView(note("প্রয়োজনীয় অনুমতি: repo, delete_repo, workflow"), lp(0, 4))
-        box.addView(text("→ অনুমতি দেওয়া টোকেন তৈরি করুন", 13f, cBlue).apply {
+        box.addView(note("অনুমতি: repo, workflow"), lp(0, 2))
+        box.addView(text("টোকেন তৈরি করুন ↗", 13f, cBlue).apply {
             setPadding(0, dp(6), 0, dp(6)); isClickable = true
-            setOnClickListener { openUrl("https://github.com/settings/tokens/new?scopes=repo,delete_repo,workflow&description=GitHub%20Uploader") }
+            setOnClickListener { openUrl("https://github.com/settings/tokens/new?scopes=repo,workflow&description=GitHub%20Uploader") }
         }, lp(0, 10))
         box.addView(button("Sign in", Kind.PRIMARY) { signIn() }, lp())
         col.addView(box, LinearLayout.LayoutParams(MATCH, WRAP))
-        col.addView(note("টোকেন শুধু এই ফোনে, অ্যাপের নিজস্ব স্টোরেজে থাকে।").apply { gravity = Gravity.CENTER }, lp(14))
+        col.addView(note("টোকেন শুধু এই ফোনে থাকে।").apply { gravity = Gravity.CENTER }, lp(14))
         return ScrollView(this).apply { isFillViewport = true; addView(col) }
     }
 
@@ -383,23 +457,26 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(28))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        searchInput = field("Find a repository…")
+        val (sBox, sInput) = searchField("Find a repository…")
+        searchInput = sInput
         searchInput.onChange { renderList() }
-        top.addView(searchInput, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(10) })
+        top.addView(sBox, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(10) })
         top.addView(button("New", Kind.PRIMARY, IconView.Type.PLUS) { showCreateDialog() }, LinearLayout.LayoutParams(WRAP, WRAP))
         col.addView(top, lp(0, 16))
 
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         countText = text("Repositories", 14f, cFg, true)
         head.addView(countText, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val refresh = IconView(this, IconView.Type.REFRESH, cMuted, 20).apply {
+        refreshIcon = IconView(this, IconView.Type.REFRESH, cMuted, 20).apply {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = ripple(shape(Color.TRANSPARENT, 20))
             isClickable = true
-            setOnClickListener { refreshRepos() }
+            setOnClickListener {
+                if (!busy) refreshIcon.animate().rotationBy(360f).setDuration(600).start()
+                refreshRepos()
+            }
         }
-        actionViews.add(refresh)
-        head.addView(refresh, LinearLayout.LayoutParams(WRAP, WRAP))
+        head.addView(refreshIcon, LinearLayout.LayoutParams(WRAP, WRAP))
         col.addView(head, lp(0, 8))
 
         listBox = LinearLayout(this).apply {
@@ -411,7 +488,7 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { isFillViewport = true; addView(col) }
     }
 
-    private fun buildDetail(): View {
+    private fun buildDetail(): ScrollView {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(32))
@@ -420,66 +497,79 @@ class MainActivity : Activity() {
         // রিপো পরিচিতি
         val nameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         nameRow.addView(IconView(this, IconView.Type.REPO, cMuted, 22), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(10) })
-        dName = text("", 18f, cBlue, true).apply { setLineSpacing(0f, 1.1f) }
+        dName = text("", 19f, cFg).apply { setLineSpacing(0f, 1.1f) }
         nameRow.addView(dName, LinearLayout.LayoutParams(0, WRAP, 1f))
         col.addView(nameRow, lp(0, 10))
         dPills = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        col.addView(dPills, lp(0, 6))
+        col.addView(dPills, lp(0, 4))
         col.addView(text("GitHub-এ খুলুন ↗", 13f, cBlue).apply {
             setPadding(0, dp(6), 0, dp(6)); isClickable = true
             setOnClickListener { cur?.let { openUrl("https://github.com/${it.fullName}") } }
-        }, lp(0, 14))
+        }, lp(0, 12))
 
-        // আপলোড প্যানেল
-        val (upBox, up) = panel("Upload files")
+        // ১) প্রজেক্ট ফাইল
+        val (srcBox, src) = panel("প্রজেক্ট ফাইল", IconView.Type.FOLDER)
         val zone = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(20), dp(16), dp(20))
             background = shape(cSubtle, 6, cBtnBorder, 1, dashed = true)
         }
-        zoneCount = text("—", 30f, cFg, true).apply { gravity = Gravity.CENTER }
+        zoneCount = text("—", 32f, cFg, true).apply { gravity = Gravity.CENTER }
         zoneLabel = text("কিছু বাছাই করা হয়নি", 14f, cFg, true).apply { gravity = Gravity.CENTER }
-        zoneSub = note("ZIP ফাইল বা পুরো ফোল্ডার বাছাই করুন।\n.git, .gradle ও build ফোল্ডার বাদ যাবে।").apply { gravity = Gravity.CENTER }
+        zoneSub = note("ZIP বা ফোল্ডার বাছাই করুন").apply { gravity = Gravity.CENTER }
         zone.addView(zoneCount, lp()); zone.addView(zoneLabel, lp(2)); zone.addView(zoneSub, lp(6))
-        up.addView(zone, lp(0, 12))
+        src.addView(zone, lp(0, 12))
         val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         srcRow.addView(button("ZIP ফাইল", Kind.SECONDARY, IconView.Type.ZIP) { pickZipFile() }, half(0, 5))
         srcRow.addView(button("ফোল্ডার", Kind.SECONDARY, IconView.Type.FOLDER) { pickFolderDir() }, half(5, 0))
-        up.addView(srcRow, lp(0, 18))
+        src.addView(srcRow, lp())
+        col.addView(srcBox, lp(0, 14))
 
-        up.addView(text("Commit type", 13.5f, cFg, true), lp(0, 4))
-        up.addView(modeRow("যোগ / আপডেট", "নতুন ও বদলানো ফাইল যোগ হবে, বাকি ফাইল যেমন আছে থাকবে।", false), lp())
-        up.addView(modeRow("পুরো প্রজেক্ট রিপ্লেস", "রিপোর সব পুরোনো ফাইল মুছে শুধু বাছাই করা ফাইলগুলো থাকবে।", true), lp(0, 14))
-
-        up.addView(text("Commit message", 13.5f, cFg, true), lp(0, 6))
+        // ২) Commit
+        val (cmBox, cm) = panel("Commit", IconView.Type.COMMIT)
+        cm.addView(buildSegment(), lp(0, 10))
+        modeDesc = note("").apply { textSize = 13f }
+        cm.addView(modeDesc, lp(0, 16))
+        cm.addView(text("Commit message", 13.5f, cFg, true), lp(0, 6))
         messageInput = field("Update via GitHub Uploader").apply { setText("Update via GitHub Uploader") }
-        up.addView(messageInput, lp(0, 14))
-        up.addView(button("Commit changes", Kind.PRIMARY, IconView.Type.UPLOAD) { onCommit() }, lp())
-        val taskActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        taskActions.addView(button("Cancel upload", Kind.DANGER, track = false) { cancelUpload() }, half(0, 5))
-        taskActions.addView(button("Retry last upload", Kind.SECONDARY) { retryUpload() }, half(5, 0))
-        up.addView(taskActions, lp(8))
-        up.addView(button("Upload history", Kind.LINK) { showHistory() }, lp(8))
-        statusText = text("", 12f, cMuted).apply { typeface = Typeface.MONOSPACE; visibility = View.GONE }
-        up.addView(statusText, lp(10))
-        col.addView(upBox, lp(0, 16))
+        cm.addView(messageInput, lp(0, 14))
+        cm.addView(button("Commit changes", Kind.PRIMARY, IconView.Type.UPLOAD) { onCommit() }, lp())
 
-        // Danger Zone
-        val (dzBox, dz) = panel("Danger Zone", cDanger, cDangerBorder)
-        dz.addView(text("সব ফাইল ডিলিট", 14.5f, cFg, true), lp())
-        dz.addView(note("রিপোর সব ফাইল মুছে যাবে (Git history-তে থাকবে)। GitHub খালি tree নেয় না, তাই একটা খালি .gitkeep থেকে যায়।"), lp(2, 10))
+        statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        spin = IconView(this, IconView.Type.REFRESH, cMuted, 16)
+        statusRow.addView(spin, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        statusText = text("", 12.5f, cMuted).apply { typeface = Typeface.MONOSPACE }
+        statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        cm.addView(statusRow, lp(12))
+        col.addView(cmBox, lp(0, 14))
+
+        // Danger Zone (শুধু সব ফাইল ডিলিট)
+        val (dzBox, dz) = panel("Danger Zone", IconView.Type.ALERT, cDanger, cDangerBorder)
+        dz.addView(note("রিপোর সব ফাইল মুছে যাবে (Git history-তে থাকবে)। একটা খালি .gitkeep থেকে যায়।"), lp(0, 12))
         dz.addView(button("Delete all files", Kind.DANGER, IconView.Type.TRASH) {
             confirm("সব ফাইল ডিলিট?", "রিপোর সব ফাইল মুছে যাবে।", "Delete all files") { deleteAllFiles() }
-        }, lp(0, 16))
-        dz.addView(divider(cDangerBorder), LinearLayout.LayoutParams(MATCH, dp(1)))
-        dz.addView(text("এই রিপো ডিলিট", 14.5f, cFg, true), lp(16))
-        dz.addView(note("রিপো ও তার সব কিছু চিরতরে মুছে যাবে। এটা ফেরত আসে না।"), lp(2, 10))
-        dz.addView(button("Delete this repository", Kind.DANGER, IconView.Type.TRASH) { showDeleteRepoDialog() }, lp())
-        col.addView(dzBox, lp(0, 16))
+        }, lp())
+        col.addView(dzBox, lp(0, 14))
 
-        // Activity
-        val (logBox, lg) = panel("Activity")
+        // Activity (ভাঁজ করা)
+        logChevron = IconView(this, IconView.Type.CHEVRON_RIGHT, cMuted, 18)
+        val (logBox, lg) = panel("Activity", IconView.Type.CODE, cFg, cBorder, logChevron)
+        logBody = lg
+        logBody.visibility = View.GONE
+        logBox.getChildAt(0).apply {
+            isClickable = true
+            setOnClickListener {
+                logOpen = !logOpen
+                logBody.visibility = if (logOpen) View.VISIBLE else View.GONE
+                if (logOpen) enter(logBody, 0, 6)
+                logChevron.animate().rotation(if (logOpen) 90f else 0f).setDuration(200).start()
+            }
+        }
         logText = text("", 12f, cMuted).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
@@ -493,61 +583,118 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { isFillViewport = true; addView(col) }
     }
 
-    private fun ring(selected: Boolean) = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(cCanvas)
-        setStroke(dp(if (selected) 5 else 2), if (selected) cBlue else cBtnBorder)
-    }
-
-    private fun modeRow(title: String, desc: String, replace: Boolean): LinearLayout {
-        val dot = View(this)
-        if (replace) dotReplace = dot else dotAdd = dot
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(4), dp(8), dp(4), dp(8))
-            isClickable = true
-            addView(dot, LinearLayout.LayoutParams(dp(18), dp(18)).apply { topMargin = dp(2); marginEnd = dp(12) })
-            val c = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            c.addView(text(title, 14.5f, cFg, true), lp())
-            c.addView(note(desc), lp(2))
-            addView(c, LinearLayout.LayoutParams(0, WRAP, 1f))
-            setOnClickListener { replaceMode = replace; renderMode() }
+    /** স্লাইডিং সেগমেন্ট: যোগ/আপডেট | রিপ্লেস */
+    private fun buildSegment(): FrameLayout {
+        val seg = FrameLayout(this).apply {
+            background = shape(cSubtle, 8, cBorder, 1)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
+        segIndicator = View(this).apply { background = shape(cBtn, 6, cBtnBorder, 1) }
+        seg.addView(segIndicator, FrameLayout.LayoutParams(0, dp(38)))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        segAdd = text("যোগ / আপডেট", 14f, cFg, true).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            setOnClickListener { setMode(false) }
+        }
+        segRep = text("রিপ্লেস", 14f, cMuted, true).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            setOnClickListener { setMode(true) }
+        }
+        row.addView(segAdd, LinearLayout.LayoutParams(0, dp(38), 1f))
+        row.addView(segRep, LinearLayout.LayoutParams(0, dp(38), 1f))
+        seg.addView(row, FrameLayout.LayoutParams(MATCH, WRAP))
+        seg.addOnLayoutChangeListener { _, l, _, r, _, _, _, _, _ ->
+            val w = (r - l - dp(8)) / 2
+            if (w > 0 && segIndicator.layoutParams.width != w) {
+                segIndicator.layoutParams.width = w
+                segIndicator.requestLayout()
+                segIndicator.translationX = if (replaceMode) w.toFloat() else 0f
+            }
+        }
+        return seg
     }
 
-    private fun renderMode() {
-        dotAdd.background = ring(!replaceMode)
-        dotReplace.background = ring(replaceMode)
+    private fun setMode(replace: Boolean, animate: Boolean = true) {
+        replaceMode = replace
+        val w = segIndicator.layoutParams.width.toFloat()
+        val toX = if (replace) w else 0f
+        val gd = segIndicator.background as GradientDrawable
+        val toFill = if (replace) cDangerSoft else cBtn
+        gd.setStroke(dp(1), if (replace) cDangerBorder else cBtnBorder)
+        if (animate) {
+            segIndicator.animate().translationX(toX).setDuration(220)
+                .setInterpolator(DecelerateInterpolator()).start()
+            ValueAnimator.ofObject(ArgbEvaluator(), segFill, toFill).apply {
+                duration = 220
+                addUpdateListener { gd.setColor(it.animatedValue as Int) }
+                start()
+            }
+        } else {
+            segIndicator.translationX = toX
+            gd.setColor(toFill)
+        }
+        segFill = toFill
+        segAdd.setTextColor(if (replace) cMuted else cFg)
+        segRep.setTextColor(if (replace) cFg else cMuted)
+        modeDesc.setTextColor(if (replace) cWarnText else cMuted)
+        modeDesc.text = if (replace) "রিপোর পুরোনো সব ফাইল মুছে শুধু বাছাই করা ফাইলগুলো থাকবে।"
+        else "নতুন ও বদলানো ফাইল যোগ হবে, বাকি ফাইল যেমন আছে থাকবে।"
+        if (animate) enter(modeDesc, 0, 4)
     }
 
     // ---------- স্ক্রিন বদল ও রেন্ডার ----------
     private fun show(s: Screen) {
+        val previous = screen
         screen = s
-        loginScreen.visibility = if (s == Screen.LOGIN) View.VISIBLE else View.GONE
-        listScreen.visibility = if (s == Screen.LIST) View.VISIBLE else View.GONE
-        detailScreen.visibility = if (s == Screen.DETAIL) View.VISIBLE else View.GONE
+        val target: View = when (s) {
+            Screen.LOGIN -> loginScreen
+            Screen.LIST -> listScreen
+            Screen.DETAIL -> detailScreen
+        }
+        listOf(loginScreen, listScreen, detailScreen).forEach {
+            it.visibility = if (it === target) View.VISIBLE else View.GONE
+        }
         barBack.visibility = if (s == Screen.DETAIL) View.VISIBLE else View.GONE
         barLogo.visibility = if (s == Screen.DETAIL) View.GONE else View.VISIBLE
         avatar.visibility = if (s == Screen.LOGIN) View.GONE else View.VISIBLE
         barTitle.text = if (s == Screen.DETAIL) (cur?.name ?: "") else "GitHub Uploader"
-        if (s == Screen.LIST) renderList()
+
+        target.alpha = 0f
+        target.translationX = dp(if (s == Screen.DETAIL) 28 else if (previous == Screen.DETAIL) -28 else 0).toFloat()
+        target.animate().alpha(1f).translationX(0f).setDuration(240)
+            .setInterpolator(DecelerateInterpolator()).start()
+
+        if (s == Screen.LIST) renderList(animate = previous != Screen.DETAIL)
+        if (s == Screen.LOGIN) {
+            loginLogo.scaleX = 0.6f; loginLogo.scaleY = 0.6f
+            loginLogo.animate().scaleX(1f).scaleY(1f).setDuration(520)
+                .setInterpolator(OvershootInterpolator(2.2f)).start()
+        }
     }
 
-    private fun renderList() {
+    private fun renderList(animate: Boolean = false) {
         listBox.removeAllViews()
         val q = searchInput.text.toString().trim().lowercase()
         val shown = repos.filter { q.isEmpty() || it.fullName.lowercase().contains(q) }
         countText.text = "Repositories  ·  ${shown.size}"
         if (shown.isEmpty()) {
-            listBox.addView(text(
-                if (repos.isEmpty()) "কোনো রিপোজিটরি নেই। New চেপে নতুন বানান।" else "কিছু পাওয়া যায়নি",
-                13.5f, cMuted
-            ).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(32), dp(16), dp(32)) })
+            val msg = when {
+                busy && repos.isEmpty() -> "লোড হচ্ছে…"
+                repos.isEmpty() -> "কোনো রিপোজিটরি নেই। New চেপে নতুন বানান।"
+                else -> "কিছু পাওয়া যায়নি"
+            }
+            listBox.addView(text(msg, 13.5f, cMuted).apply {
+                gravity = Gravity.CENTER; setPadding(dp(16), dp(32), dp(16), dp(32))
+            })
             return
         }
         shown.forEachIndexed { i, r ->
             if (i > 0) listBox.addView(divider(), LinearLayout.LayoutParams(MATCH, dp(1)))
-            listBox.addView(repoRow(r), LinearLayout.LayoutParams(MATCH, WRAP))
+            val row = repoRow(r)
+            listBox.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+            if (animate) enter(row, minOf(i * 35L, 350L), 10)
         }
     }
 
@@ -575,14 +722,27 @@ class MainActivity : Activity() {
 
     private fun openRepo(r: Repo) {
         cur = r
-        dName.text = r.fullName
+        val parts = r.fullName.split('/', limit = 2)
+        val sb = SpannableStringBuilder()
+        val flag = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        if (parts.size == 2) {
+            sb.append(parts[0]).append(" / ")
+            sb.setSpan(ForegroundColorSpan(cMuted), 0, sb.length, flag)
+            val st = sb.length
+            sb.append(parts[1])
+            sb.setSpan(ForegroundColorSpan(cFg), st, sb.length, flag)
+            sb.setSpan(StyleSpan(Typeface.BOLD), st, sb.length, flag)
+        } else {
+            sb.append(r.fullName)
+            sb.setSpan(ForegroundColorSpan(cFg), 0, sb.length, flag)
+        }
+        dName.text = sb
         dPills.removeAllViews()
         dPills.addView(visibilityPill(r), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(10) })
         dPills.addView(IconView(this, IconView.Type.BRANCH, cMuted, 14), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(4) })
         dPills.addView(text(r.branch, 12.5f, cMuted))
-        statusText.visibility = View.GONE
         show(Screen.DETAIL)
-        (detailScreen as ScrollView).scrollTo(0, 0)
+        detailScreen.scrollTo(0, 0)
     }
 
     private fun fmtSize(b: Long): String = when {
@@ -592,7 +752,14 @@ class MainActivity : Activity() {
     }
 
     private fun renderSource(name: String) {
-        zoneCount.text = files.size.toString()
+        val n = files.size
+        ValueAnimator.ofInt(0, n).apply {
+            duration = 500
+            addUpdateListener { zoneCount.text = (it.animatedValue as Int).toString() }
+            start()
+        }
+        zoneCount.scaleX = 0.8f; zoneCount.scaleY = 0.8f
+        zoneCount.animate().scaleX(1f).scaleY(1f).setDuration(400).setInterpolator(OvershootInterpolator(2f)).start()
         zoneLabel.text = "টি ফাইল প্রস্তুত"
         zoneSub.text = "$name\nমোট ${fmtSize(files.sumOf { it.size })}"
     }
@@ -601,10 +768,17 @@ class MainActivity : Activity() {
         files = emptyList()
         zoneCount.text = "—"
         zoneLabel.text = "কিছু বাছাই করা হয়নি"
-        zoneSub.text = "ZIP ফাইল বা পুরো ফোল্ডার বাছাই করুন।\n.git, .gradle ও build ফোল্ডার বাদ যাবে।"
+        zoneSub.text = "ZIP বা ফোল্ডার বাছাই করুন"
     }
 
     // ---------- বার্তা / লগ ----------
+    private fun hideFlash() {
+        val id = flashSeq
+        flashBox.animate().alpha(0f).setDuration(200).withEndAction {
+            if (id == flashSeq) flashBox.visibility = View.GONE
+        }.start()
+    }
+
     private fun flash(level: Level, msg: String) {
         val bg: Int
         val border: Int
@@ -613,7 +787,7 @@ class MainActivity : Activity() {
         when (level) {
             Level.OK -> {
                 bg = Color.parseColor("#0F2A1A"); border = Color.parseColor("#1F6F3A")
-                tint = cOkText; icon = IconView.Type.CHECK
+                tint = cOkText; icon = IconView.Type.CHECK_CIRCLE
             }
             Level.ERR -> {
                 bg = Color.parseColor("#2D1417"); border = cDangerBorder
@@ -624,11 +798,19 @@ class MainActivity : Activity() {
                 tint = cWarnText; icon = IconView.Type.ALERT
             }
         }
+        val id = ++flashSeq
+        flashBox.animate().cancel()
         flashBox.background = shape(bg, 6, border, 1)
         flashIcon.type = icon
         flashIcon.tint = tint
         flashText.text = msg
         flashBox.visibility = View.VISIBLE
+        flashBox.alpha = 0f
+        flashBox.translationY = -dp(10).toFloat()
+        flashBox.animate().alpha(1f).translationY(0f).setDuration(240).start()
+        flashIcon.scaleX = 0.3f; flashIcon.scaleY = 0.3f
+        flashIcon.animate().scaleX(1f).scaleY(1f).setDuration(380).setInterpolator(OvershootInterpolator(2.5f)).start()
+        if (level == Level.OK) main.postDelayed({ if (id == flashSeq) hideFlash() }, 5000)
     }
 
     private fun log(s: String, color: Int = cMuted) {
@@ -652,26 +834,33 @@ class MainActivity : Activity() {
     private fun setBusy(b: Boolean) {
         busy = b
         actionViews.forEach { it.isEnabled = !b; it.alpha = if (b) 0.5f else 1f }
+        spinAnim?.cancel()
         if (b) {
             progressBar.isIndeterminate = true
             progressBar.visibility = View.VISIBLE
+            statusText.text = "কাজ চলছে…"
+            statusRow.visibility = View.VISIBLE
+            spinAnim = ObjectAnimator.ofFloat(spin, View.ROTATION, 0f, 360f).apply {
+                duration = 900
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                start()
+            }
         } else {
             progressBar.visibility = View.INVISIBLE
-            statusText.visibility = View.GONE
+            statusRow.visibility = View.GONE
         }
     }
 
-    private fun setProgress(n: Int, total: Int, path: String) {
+    private fun setProgress(n: Int, total: Int) {
         if (progressBar.isIndeterminate) progressBar.isIndeterminate = false
         progressBar.progress = n * 95 / total
-        statusText.visibility = View.VISIBLE
-        statusText.text = "$n / $total · $path"
+        statusText.text = "$n / $total ফাইল আপলোড হয়েছে"
     }
 
     /** block ব্যাকগ্রাউন্ড থ্রেডে চলে; UI বদলাতে ui { } ব্যবহার করুন। */
     private fun runTask(block: () -> Unit) {
         if (busy) return
-        cancelRequested.set(false)
         setBusy(true)
         Thread {
             try {
@@ -680,42 +869,14 @@ class MainActivity : Activity() {
                 val m = e.message ?: e.toString()
                 ui {
                     fail(m)
-                    if (m.contains("admin rights")) {
-                        warn("রিপো ডিলিটের জন্য টোকেনে delete_repo অনুমতি লাগে। নতুন Classic টোকেনে repo + delete_repo টিক দিয়ে আবার সাইন ইন করুন।")
-                    } else if (m.contains("workflow", true)) {
+                    if (m.contains("workflow", true)) {
                         warn("টোকেনে workflow অনুমতি নেই। .github/workflows পাঠাতে হলে টোকেনে workflow টিক দিন।")
                     }
                 }
             } finally {
-                ui { setBusy(false) }
+                ui { setBusy(false); if (screen == Screen.LIST) renderList() }
             }
         }.start()
-    }
-
-    private fun cancelUpload() {
-        if (!busy) return
-        cancelRequested.set(true)
-        warn("কাজ বাতিলের অনুরোধ পাঠানো হয়েছে। চলমান নেটওয়ার্ক অনুরোধ শেষ হলে থামবে।")
-    }
-
-    private fun retryUpload() {
-        val last = lastUpload ?: run { warn("আবার চেষ্টা করার মতো কোনো আপলোড নেই"); return }
-        val (repo, selected, options) = last
-        runTask { upload(repo, selected, options.first, options.second) }
-    }
-
-    private fun showHistory() {
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val entries = history.take(20)
-        if (entries.isEmpty()) content.addView(note("এখনো কোনো সফল আপলোড নেই।"))
-        else entries.forEach { content.addView(note(it), lp(0, 8)) }
-        dialog("Upload history", content, "বন্ধ করুন", Kind.SECONDARY) { }
-    }
-
-    private fun saveHistory(message: String) {
-        history.add(0, "${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())} · $message")
-        while (history.size > 30) history.removeAt(history.lastIndex)
-        prefs.edit().putString("upload_history_text", history.joinToString("\\n")).apply()
     }
 
     // ---------- ডায়ালগ ----------
@@ -741,6 +902,9 @@ class MainActivity : Activity() {
             setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), WRAP)
         }
         d.show()
+        box.scaleX = 0.92f; box.scaleY = 0.92f; box.alpha = 0f
+        box.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200)
+            .setInterpolator(DecelerateInterpolator()).start()
         return okBtn
     }
 
@@ -752,7 +916,7 @@ class MainActivity : Activity() {
         if (busy) return
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val name = field("রিপোর নাম")
-        val priv = CheckBox(this).apply {
+        val priv = android.widget.CheckBox(this).apply {
             text = "প্রাইভেট রিপো"; isChecked = true; setTextColor(cFg)
             buttonTintList = ColorStateList.valueOf(cGreenBorder)
         }
@@ -763,27 +927,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showDeleteRepoDialog() {
-        val r = cur ?: return
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(note("এটা ফেরত আসবে না। নিশ্চিত করতে রিপোর নাম লিখুন:").apply { textSize = 13.5f }, lp(0, 4))
-        box.addView(text(r.name, 14f, cFg, true).apply { typeface = Typeface.MONOSPACE }, lp(0, 10))
-        val typed = field(r.name, mono = true)
-        box.addView(typed, lp())
-        val okBtn = dialog("রিপো ডিলিট", box, "Delete this repository", Kind.DANGER_SOLID) { deleteRepo(r) }
-        okBtn.isEnabled = false; okBtn.alpha = 0.5f
-        typed.onChange {
-            val m = typed.text.toString().trim() == r.name
-            okBtn.isEnabled = m; okBtn.alpha = if (m) 1f else 0.5f
-        }
-    }
-
     private fun showAccountDialog() {
-        val b = note("Signed in as").apply { textSize = 13.5f }
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(b, lp())
-        box.addView(text(me, 16f, cFg, true), lp(2))
-        dialog("অ্যাকাউন্ট", box, "Sign out", Kind.DANGER_SOLID) { signOut() }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val av = text(me.take(1).uppercase(), 16f, cFg, true).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(cBtn); setStroke(dp(1), cBtnBorder)
+            }
+        }
+        row.addView(av, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
+        val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(note("Signed in as"), lp())
+        c.addView(text(me, 16f, cFg, true), lp(2))
+        row.addView(c, LinearLayout.LayoutParams(0, WRAP, 1f))
+        dialog("অ্যাকাউন্ট", row, "Sign out", Kind.DANGER_SOLID) { signOut() }
     }
 
     private fun openUrl(u: String) {
@@ -808,14 +965,14 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || uri == null) return
         when (requestCode) {
             1 -> runTask {
-                ui { log("ZIP পড়া হচ্ছে…") }
+                ui { statusText.text = "ZIP পড়া হচ্ছে…" }
                 val list = Sources.fromZip(applicationContext, uri)
                 ui { files = list; renderSource("ZIP: ${uri.lastPathSegment}"); ok("${list.size}টি ফাইল পাওয়া গেছে") }
             }
             2 -> {
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
                 runTask {
-                    ui { log("ফোল্ডার স্ক্যান হচ্ছে…") }
+                    ui { statusText.text = "ফোল্ডার স্ক্যান হচ্ছে…" }
                     val list = Sources.fromFolder(applicationContext, uri)
                     ui { files = list; renderSource("ফোল্ডার: ${uri.lastPathSegment}"); ok("${list.size}টি ফাইল পাওয়া গেছে") }
                 }
@@ -843,16 +1000,17 @@ class MainActivity : Activity() {
         if (t.isEmpty()) { fail("আগে টোকেন দিন"); return }
         runTask {
             connect(t)
-            prefs.edit().putString("token_enc", TokenVault.encrypt(t)).remove("token").apply()
+            prefs.edit().putString("token", t).apply()
             ui { tokenInput.setText("") }
         }
     }
 
     private fun signOut() {
         if (busy) return
-        prefs.edit().remove("token_enc").remove("token").apply()
+        prefs.edit().remove("token").apply()
         client = null; me = ""; repos = emptyList(); cur = null
         resetSource()
+        flashSeq++
         flashBox.visibility = View.GONE
         show(Screen.LOGIN)
     }
@@ -860,7 +1018,7 @@ class MainActivity : Activity() {
     private fun refreshRepos() {
         runTask {
             val list = client!!.repos()
-            ui { repos = list; renderList(); ok("তালিকা হালনাগাদ হয়েছে") }
+            ui { repos = list; renderList(animate = true); ok("তালিকা হালনাগাদ হয়েছে") }
         }
     }
 
@@ -886,20 +1044,11 @@ class MainActivity : Activity() {
     /** replace=false: নতুন/বদলানো ফাইল যোগ হবে, বাকি থাকবে। replace=true: পুরো প্রজেক্ট বদলে যাবে। */
     private fun upload(r: Repo, all: List<LocalFile>, replace: Boolean, msg: String) {
         val c = client!!
-        lastUpload = Triple(r, all, Pair(replace, msg))
-        val invalid = all.firstOrNull {
-            it.path.isBlank() || it.path.startsWith("/") ||
-                it.path.split('/').any { part -> part.isBlank() || part == "." || part == ".." } ||
-                it.path.contains("\\")
+        val list = all.filter {
+            val okSize = it.size <= Sources.MAX_SIZE
+            if (!okSize) ui { warn("বড় ফাইল বাদ: ${it.path}") }
+            okSize
         }
-        if (invalid != null) throw GitHubException("নিরাপত্তার কারণে অবৈধ ফাইল পাথ বাদ: ${invalid.path}")
-        val duplicates = all.groupBy { it.path }.filterValues { it.size > 1 }.keys
-        if (duplicates.isNotEmpty()) throw GitHubException("একই পাথে একাধিক ফাইল আছে: ${duplicates.first()}")
-        val tooLarge = all.firstOrNull { it.size > Sources.MAX_SIZE }
-        if (tooLarge != null) throw GitHubException("ফাইল 40 MB সীমা ছাড়িয়েছে: ${tooLarge.path}")
-        val totalBytes = all.sumOf { it.size }
-        if (totalBytes > 200L * 1024 * 1024) throw GitHubException("একবারে সর্বোচ্চ মোট 200 MB আপলোড করা যাবে")
-        val list = all
         if (list.isEmpty()) throw GitHubException("আপলোড করার মতো ফাইল নেই")
         ui { log("শুরু: ${r.fullName} (${list.size}টি ফাইল)") }
 
@@ -907,25 +1056,14 @@ class MainActivity : Activity() {
         if (head == null) {
             c.initEmpty(r)
             head = c.head(r) ?: throw GitHubException("খালি রিপো ইনিশিয়ালাইজ করা যায়নি")
-        } else if (!replace) {
-            val existing = c.listFiles(r, head.treeSha).toHashSet()
-            val conflicts = list.map { it.path }.filter { it in existing }
-            if (conflicts.isNotEmpty()) {
-                ui { warn("${conflicts.size}টি ফাইল রিপোতে আগে থেকেই আছে; একই path-এর ফাইল নতুন কনটেন্ট দিয়ে আপডেট হবে।") }
-                ui { log("ওভাররাইট হবে: ${conflicts.take(8).joinToString(", ")}") }
-            }
         }
 
         val done = AtomicInteger(0)
         val futures = list.map { f ->
             pool.submit(Callable {
-                if (cancelRequested.get()) throw GitHubException("আপলোড বাতিল করা হয়েছে")
-                val bytes = f.read()
-                if (bytes.size.toLong() > Sources.MAX_SIZE) throw GitHubException("ফাইলের প্রকৃত সাইজ 40 MB সীমা ছাড়িয়েছে: ${f.path}")
-                val sha = c.createBlob(r, bytes)
-                if (cancelRequested.get()) throw GitHubException("আপলোড বাতিল করা হয়েছে")
+                val sha = c.createBlob(r, f.read())
                 val n = done.incrementAndGet()
-                ui { setProgress(n, list.size, f.path) }
+                ui { setProgress(n, list.size) }
                 TreeEntry(f.path, sha)
             })
         }
@@ -935,12 +1073,9 @@ class MainActivity : Activity() {
             futures.forEach { it.cancel(true) }
             throw (e.cause as? Exception) ?: e
         }
-        if (cancelRequested.get()) throw GitHubException("আপলোড বাতিল করা হয়েছে; কোনো commit করা হয়নি")
+        ui { statusText.text = "Commit তৈরি হচ্ছে…" }
         c.commit(r, head, if (replace) null else head.treeSha, entries, msg)
-        ui {
-            saveHistory("${r.fullName} · ${list.size} files · ${fmtSize(totalBytes)}")
-            ok("${if (replace) "রিপ্লেস" else "আপলোড"} সম্পন্ন: github.com/${r.fullName}")
-        }
+        ui { ok("${if (replace) "রিপ্লেস" else "আপলোড"} সম্পন্ন: github.com/${r.fullName}") }
     }
 
     private fun deleteAllFiles() {
@@ -954,18 +1089,6 @@ class MainActivity : Activity() {
             val entries = paths.map { TreeEntry(it, null) } + TreeEntry(".gitkeep", keepSha)
             c.commit(r, head, head.treeSha, entries, "Delete all files")
             ui { ok("${paths.size}টি ফাইল ডিলিট হয়েছে (একটা খালি .gitkeep থাকবে)") }
-        }
-    }
-
-    private fun deleteRepo(r: Repo) {
-        runTask {
-            client!!.deleteRepo(r)
-            ui {
-                repos = repos.filter { it.fullName != r.fullName }
-                cur = null
-                ok("রিপো ডিলিট হয়েছে: ${r.fullName}")
-                show(Screen.LIST)
-            }
         }
     }
 }

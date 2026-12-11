@@ -88,7 +88,6 @@ class GitHubClient(private val token: String) {
         return parseRepo(JSONObject(call("POST", "/user/repos", body)))
     }
 
-    fun deleteRepo(r: Repo) { call("DELETE", "/repos/${r.fullName}") }
 
     /** null = রিপো খালি (কোনো commit নেই) */
     fun head(r: Repo): Head? {
@@ -116,7 +115,6 @@ class GitHubClient(private val token: String) {
 
     fun listFiles(r: Repo, treeSha: String): List<String> {
         val t = JSONObject(call("GET", "/repos/${r.fullName}/git/trees/$treeSha?recursive=1"))
-        if (t.optBoolean("truncated")) throw GitHubException("রিপোজিটরির ফাইল তালিকা GitHub API সীমা ছাড়িয়েছে; নিরাপদে এগোনো যাচ্ছে না")
         val arr = t.getJSONArray("tree")
         return (0 until arr.length()).map { arr.getJSONObject(it) }
             .filter { it.getString("type") == "blob" }

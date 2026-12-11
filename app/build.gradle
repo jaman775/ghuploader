@@ -11,23 +11,8 @@ android {
         applicationId 'com.example.ghuploader'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '2.1'
-    }
-
-    signingConfigs {
-        release {
-            def ks = System.getenv('ANDROID_KEYSTORE_PATH')
-            def ksPassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
-            def alias = System.getenv('ANDROID_KEY_ALIAS')
-            def keyPassword = System.getenv('ANDROID_KEY_PASSWORD')
-            if (ks && ksPassword && alias && keyPassword) {
-                storeFile file(ks)
-                storePassword ksPassword
-                keyAlias alias
-                keyPassword keyPassword
-            }
-        }
+        versionCode 2
+        versionName '2.0'
     }
 
     buildTypes {
@@ -35,7 +20,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            if (System.getenv('ANDROID_KEYSTORE_PATH')) signingConfig signingConfigs.release
+            signingConfig signingConfigs.debug
         }
     }
 

@@ -38,29 +38,19 @@ object Sources {
             .map { if (it.isEmpty()) "build/" else "$it/build/" }
 
     fun fromZip(ctx: Context, uri: Uri): List<LocalFile> {
-        val tmp = File.createTempFile("picked-", ".zip", ctx.cacheDir)
+        val tmp = File(ctx.cacheDir, "picked.zip")
         ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
         val zip = ZipFile(tmp)
-        val raw = try {
-            zip.entries().toList()
-                .filter { !it.isDirectory }
-                .map { it.name.replace('\\', '/') to it.name }
-                .filter { (path, _) -> !path.startsWith("/") && !skip(path) }
-        } finally { zip.close() }
+        val raw = zip.entries().toList()
+            .filter { !it.isDirectory }
+            .map { it.name.replace('\\', '/').trimStart('/') to it }
+            .filter { !skip(it.first) }
         val strip = commonRoot(raw.map { it.first })
-        val all = raw.map { (p, entryName) -> p.removePrefix(strip) to entryName }
+        val all = raw.map { (p, e) -> p.removePrefix(strip) to e }
         val prefixes = buildPrefixes(all.map { it.first })
         return all
             .filter { (p, _) -> prefixes.none { p.startsWith(it) } }
-            .map { (p, entryName) ->
-                val size = ZipFile(tmp).use { z -> z.getEntry(entryName)?.size ?: 0L }
-                LocalFile(p, size) {
-                    ZipFile(tmp).use { z ->
-                        val entry = z.getEntry(entryName) ?: error("ZIP entry missing: $entryName")
-                        z.getInputStream(entry).use { it.readBytes() }
-                    }
-                }
-            }
+            .map { (p, e) -> LocalFile(p, e.size) { zip.getInputStream(e).use { it.readBytes() } } }
     }
 
     fun fromFolder(ctx: Context, treeUri: Uri): List<LocalFile> {

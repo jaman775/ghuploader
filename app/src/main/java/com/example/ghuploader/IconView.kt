@@ -12,7 +12,8 @@ class IconView(ctx: Context, type: IconView.Type, tint: Int, sizeDp: Int) : View
 
     enum class Type {
         PLUS, REFRESH, UPLOAD, FOLDER, ZIP, TRASH, REPO, LOCK,
-        CHEVRON_RIGHT, CHEVRON_LEFT, CHECK, CLOSE, BRANCH, ALERT, INFO
+        CHEVRON_RIGHT, CHEVRON_LEFT, CHECK, CLOSE, BRANCH, ALERT, INFO,
+        SEARCH, COMMIT, SIGN_OUT, CHECK_CIRCLE, CODE
     }
 
     var type: Type = type
@@ -95,6 +96,28 @@ class IconView(ctx: Context, type: IconView.Type, tint: Int, sizeDp: Int) : View
             Type.ALERT -> {
                 poly(c, 12f, 3f, 22f, 20f, 2f, 20f, close = true)
                 c.drawLine(12f, 9f, 12f, 14f, p); c.drawLine(12f, 17f, 12f, 17.1f, p)
+            }
+            Type.SEARCH -> {
+                c.drawCircle(10.5f, 10.5f, 6f, p)
+                c.drawLine(15f, 15f, 20f, 20f, p)
+            }
+            Type.COMMIT -> {
+                c.drawCircle(12f, 12f, 3.6f, p)
+                c.drawLine(3f, 12f, 8.4f, 12f, p); c.drawLine(15.6f, 12f, 21f, 12f, p)
+            }
+            Type.SIGN_OUT -> {
+                poly(c, 10f, 4f, 4f, 4f, 4f, 20f, 10f, 20f)
+                c.drawLine(9f, 12f, 20f, 12f, p)
+                poly(c, 16f, 8f, 20f, 12f, 16f, 16f)
+            }
+            Type.CHECK_CIRCLE -> {
+                c.drawCircle(12f, 12f, 9f, p)
+                poly(c, 8f, 12.5f, 11f, 15.5f, 16f, 9.5f)
+            }
+            Type.CODE -> {
+                poly(c, 8f, 7f, 3f, 12f, 8f, 17f)
+                poly(c, 16f, 7f, 21f, 12f, 16f, 17f)
+                c.drawLine(13.5f, 5f, 10.5f, 19f, p)
             }
             Type.INFO -> {
                 c.drawCircle(12f, 12f, 9f, p)
