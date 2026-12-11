@@ -147,6 +147,30 @@ class GitHubApi(private val tokenProvider: () -> String?) {
         call("PUT", "/repos/$o/$r/contents/$p", body)
     }
 
+    /** Uploads raw bytes as a Git blob (no commit yet). Returns the blob SHA. */
+    suspend fun createBlob(o: String, r: String, bytes: ByteArray): String =
+        JSONObject(call("POST", "/repos/$o/$r/git/blobs",
+            JSONObject().put("content", Base64.encodeToString(bytes, Base64.NO_WRAP)).put("encoding", "base64")))
+            .getString("sha")
+
+    /** Adds all [files] (path to blob SHA) to [branch] in ONE commit. */
+    suspend fun commitFiles(o: String, r: String, branch: String, message: String, files: List<Pair<String, String>>): String {
+        val head = branchSha(o, r, branch)
+        var tree = obj("/repos/$o/$r/git/commits/$head").getJSONObject("tree").getString("sha")
+        for (chunk in files.chunked(500)) {
+            val entries = JSONArray()
+            chunk.forEach { (path, sha) ->
+                entries.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", sha))
+            }
+            tree = JSONObject(call("POST", "/repos/$o/$r/git/trees",
+                JSONObject().put("base_tree", tree).put("tree", entries))).getString("sha")
+        }
+        val commit = JSONObject(call("POST", "/repos/$o/$r/git/commits",
+            JSONObject().put("message", message).put("tree", tree).put("parents", JSONArray().put(head)))).getString("sha")
+        call("PATCH", "/repos/$o/$r/git/refs/heads/$branch", JSONObject().put("sha", commit))
+        return commit
+    }
+
     suspend fun createPullRequest(
         o: String, r: String, title: String, head: String, base: String, body: String = "", draft: Boolean = false,
     ): String = JSONObject(call("POST", "/repos/$o/$r/pulls",
