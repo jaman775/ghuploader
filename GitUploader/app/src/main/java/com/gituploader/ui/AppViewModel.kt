@@ -8,6 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.gituploader.data.*
 import com.gituploader.ui.components.CommitMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -98,32 +104,79 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startUpload(repo: Repo, mode: CommitMode, branchName: String, message: String, destDir: String) {
         if (upload.running || items.isEmpty()) return
+        val all = items
         viewModelScope.launch {
-            upload = UploadState(running = true)
+            upload = UploadState(running = true, current = "Preparing…")
             try {
                 val (o, r) = repo.owner to repo.name
                 val base = repo.defaultBranch
-                var target = base
-                if (mode != CommitMode.Direct) {
-                    target = branchName.trim().ifBlank { "git-uploader-${System.currentTimeMillis() / 1000}" }
-                    api.createBranch(o, r, target, api.branchSha(o, r, base))
-                }
                 val dir = destDir.trim().trim('/')
+                fun dest(p: String) = if (dir.isEmpty()) p else "$dir/$p"
+
                 val failed = mutableListOf<String>()
-                var ok = 0
-                items.forEachIndexed { i, item ->
-                    upload = upload.copy(current = item.path, progress = i / items.size.toFloat())
-                    try {
-                        if (item.size > UploadSources.MAX_BYTES) error("Larger than 50 MB")
-                        val bytes = withContext(Dispatchers.IO) { item.read() }
-                        api.putFile(o, r, target, if (dir.isEmpty()) item.path else "$dir/${item.path}", bytes, message)
-                        ok++
-                    } catch (e: Exception) { failed += "${item.path}: ${e.message}" }
+                var pending = all.filter {
+                    if (it.size > UploadSources.MAX_BYTES) { failed += "${it.path}: Larger than 50 MB"; false } else true
                 }
-                val pr = if (mode == CommitMode.PullRequest && ok > 0) api.createPullRequest(o, r, message, target, base) else null
-                upload = UploadState(done = ok > 0, progress = 1f, uploaded = ok, failed = failed, resultUrl = pr,
-                    error = if (ok == 0) "No files were uploaded." else null)
-                if (ok > 0) rows.keys.filter { it.startsWith(repo.fullName) }.forEach { rows.remove(it) }
+                if (pending.isEmpty()) throw GitHubException("No files to upload.")
+                var uploaded = 0
+
+                // 1) Find the base commit. An empty repository has none, so seed it with the first file.
+                val baseSha = try {
+                    api.branchSha(o, r, base)
+                } catch (e: GitHubException) {
+                    if (e.code != 409) throw e
+                    if (mode != CommitMode.Direct)
+                        throw GitHubException("This repository is empty. Upload once with \"Commit directly\" first.")
+                    val first = pending.first()
+                    upload = upload.copy(current = first.path)
+                    api.putFile(o, r, base, dest(first.path), withContext(Dispatchers.IO) { first.read() }, message)
+                    pending = pending.drop(1); uploaded = 1
+                    api.branchSha(o, r, base)
+                }
+
+                // 2) Optional new branch
+                var branch = base
+                if (mode != CommitMode.Direct) {
+                    branch = branchName.trim().ifBlank { "git-uploader-${System.currentTimeMillis() / 1000}" }
+                    api.createBranch(o, r, branch, baseSha)
+                }
+
+                // 3) Upload file contents in parallel (6 at a time), then make ONE commit
+                if (pending.isNotEmpty()) {
+                    val done = AtomicInteger(0)
+                    val total = pending.size
+                    val gate = Semaphore(6)
+                    val blobs = coroutineScope {
+                        pending.map { item ->
+                            async(Dispatchers.IO) {
+                                gate.withPermit {
+                                    try {
+                                        val sha = api.createBlob(o, r, item.read())
+                                        upload = upload.copy(current = item.path, progress = done.incrementAndGet() / total.toFloat() * 0.9f)
+                                        dest(item.path) to sha
+                                    } catch (e: Exception) {
+                                        synchronized(failed) { failed += "${item.path}: ${e.message}" }
+                                        done.incrementAndGet()
+                                        null
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }.filterNotNull()
+
+                    val files = blobs.toMap().toList()
+                    if (files.isNotEmpty()) {
+                        upload = upload.copy(current = "Creating commit…", progress = 0.95f)
+                        api.commitFiles(o, r, branch, message, files)
+                        uploaded += files.size
+                    }
+                }
+
+                // 4) Optional pull request
+                val pr = if (mode == CommitMode.PullRequest && uploaded > 0) api.createPullRequest(o, r, message, branch, base) else null
+                upload = UploadState(done = uploaded > 0, progress = 1f, uploaded = uploaded, failed = failed.toList(),
+                    resultUrl = pr, error = if (uploaded == 0) "No files were uploaded." else null)
+                if (uploaded > 0) rows.keys.filter { it.startsWith(repo.fullName) }.forEach { rows.remove(it) }
             } catch (e: Exception) { upload = UploadState(error = e.message ?: "Upload failed.") }
         }
     }
